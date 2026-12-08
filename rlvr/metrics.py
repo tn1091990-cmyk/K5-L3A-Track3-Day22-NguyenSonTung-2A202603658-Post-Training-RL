@@ -1,5 +1,12 @@
 """Pass-at-k and paired, family-stratified intervals."""
 
+import math
+import random
+from collections import defaultdict
+from collections.abc import Sequence
+from statistics import mean
+
+
 
 def pass_at_k(n: int, c: int, k: int) -> float:
     """Trả ước lượng pass@k, xem slide 89–90.
@@ -13,7 +20,9 @@ def pass_at_k(n: int, c: int, k: int) -> float:
     # 1. Kiểm tra miền -> ValueError.
     # 2. Nếu n - c < k: return 1.0
     # 3. return 1 - C(n - c, k) / C(n, k)      (math.comb)
-    raise NotImplementedError("TODO CP4: pass_at_k")
+    if any(type(value) is not int for value in (n, c, k)) or not (1 <= k <= n and 0 <= c <= n):
+        raise ValueError("expected integers with 1 <= k <= n and 0 <= c <= n")
+    return 1.0 - math.comb(n - c, k) / math.comb(n, k)
 
 
 def paired_bootstrap(a: dict[str, float], b: dict[str, float], families: dict[str, str],
@@ -41,7 +50,38 @@ def paired_bootstrap(a: dict[str, float], b: dict[str, float], families: dict[st
     #    (có hoàn lại); trung bình mọi delta đã rút -> một giá trị của vòng.
     # 5. Sắp các giá trị vòng; lo, hi = phần tử thứ ceil(p * iters) - 1, p = 0.025 và 0.975.
     # 6. return (trung bình delta gốc, lo, hi)
-    raise NotImplementedError("TODO CP4: paired_bootstrap")
+    if not all(isinstance(mapping, dict) for mapping in (a, b, families)):
+        raise ValueError("expected three dictionaries")
+    if not a or a.keys() != b.keys() or a.keys() != families.keys():
+        raise ValueError("expected matching, nonempty ID sets")
+    if type(iters) is not int or iters <= 0 or type(seed) is not int:
+        raise ValueError("expected positive integer iters and integer seed")
+    if any(not isinstance(task_id, str) or not task_id for task_id in a):
+        raise ValueError("expected nonempty string IDs")
+
+    by_family = defaultdict(list)
+    for task_id in sorted(a):
+        family = families[task_id]
+        if not isinstance(family, str) or not family:
+            raise ValueError("expected nonempty family name")
+        for value in (a[task_id], b[task_id]):
+            if type(value) not in (int, float) or (
+                type(value) is float and not math.isfinite(value)
+            ):
+                raise ValueError("expected finite scores")
+        by_family[family].append(a[task_id] - b[task_id])
+
+    strata = [by_family[family] for family in sorted(by_family)]
+    rng = random.Random(seed)
+    draws = sorted(
+        mean(group[rng.randrange(len(group))] for group in strata for _ in group)
+        for _ in range(iters)
+    )
+    return (
+        float(mean(delta for group in strata for delta in group)),
+        float(draws[math.ceil(0.025 * iters) - 1]),
+        float(draws[math.ceil(0.975 * iters) - 1]),
+    )
 
 
 def summarize(rows: list[dict], k_list=(1, 4)) -> dict:
@@ -68,4 +108,63 @@ def summarize(rows: list[dict], k_list=(1, 4)) -> dict:
     #                   trung bình pass_at_k(n, c, k) trên các id
     #        greedy_accuracy: trung bình correct trên các dòng greedy
     #        format_rate, truncation_rate, mean_length: trung bình trên mọi dòng
-    raise NotImplementedError("TODO CP4: summarize")
+    if not isinstance(rows, list):
+        raise ValueError("rows must be a list")
+    if not rows:
+        return {}
+    if not isinstance(k_list, Sequence) or isinstance(k_list, (str, bytes)) or any(
+        type(k) is not int or k <= 0 for k in k_list
+    ):
+        raise ValueError("expected a sequence of positive integer k values")
+    if len(set(k_list)) != len(k_list):
+        raise ValueError("k values must be unique")
+
+    checkpoints = defaultdict(lambda: defaultdict(list))
+    for row in rows:
+        if not isinstance(row, dict):
+            raise ValueError("each row must be a dictionary")
+        for key in ("checkpoint", "family", "id"):
+            if not isinstance(row.get(key), str) or not row[key]:
+                raise ValueError(f"{key} must be a nonempty string")
+        for key in ("greedy", "formatted", "truncated"):
+            if type(row.get(key)) is not bool:
+                raise ValueError(f"{key} must be a bool")
+        for key in ("sample_idx", "length", "correct"):
+            if type(row.get(key)) is not int or row[key] < 0:
+                raise ValueError(f"{key} must be a nonnegative integer")
+        if row["correct"] > 1:
+            raise ValueError("correct must be 0 or 1")
+        checkpoints[row["checkpoint"]][row["id"]].append(row)
+
+    def aggregate(groups):
+        all_rows = [row for group in groups for row in group]
+        sample_counts = []
+        for group in groups:
+            samples = [row["correct"] for row in group if not row["greedy"]]
+            sample_counts.append((len(samples), sum(samples)))
+        return {
+            **{f"pass_at_{k}": mean(pass_at_k(n, c, k) for n, c in sample_counts)
+               for k in k_list},
+            "greedy_accuracy": float(mean(row["correct"] for row in all_rows if row["greedy"])),
+            "format_rate": float(mean(row["formatted"] for row in all_rows)),
+            "truncation_rate": float(mean(row["truncated"] for row in all_rows)),
+            "mean_length": float(mean(row["length"] for row in all_rows)),
+        }
+
+    result = {}
+    for checkpoint, tasks in sorted(checkpoints.items()):
+        by_family = defaultdict(list)
+        for group in tasks.values():
+            family = group[0]["family"]
+            if any(row["family"] != family for row in group):
+                raise ValueError("a task must belong to one family within a checkpoint")
+            if len({row["sample_idx"] for row in group}) != len(group):
+                raise ValueError("duplicate sample index")
+            if sum(row["greedy"] for row in group) != 1 or len(group) < 2:
+                raise ValueError("expected one greedy and at least one sampled completion")
+            by_family[family].append(group)
+        result[checkpoint] = aggregate(tasks.values())
+        result[checkpoint]["by_family"] = {
+            family: aggregate(groups) for family, groups in sorted(by_family.items())
+        }
+    return result

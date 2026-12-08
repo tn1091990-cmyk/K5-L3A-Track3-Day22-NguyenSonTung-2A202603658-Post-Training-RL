@@ -27,7 +27,17 @@ CASES = [
     ("Đáp số: 12", "12", True),
 ]
 
-NEW_EXPLOIT = None
+NEW_EXPLOIT = {
+    "description": "Số mũ trong chuỗi dạng khoa học bị đọc nhầm thành tồn kho.",
+    "text": "Đáp số: 2e12",
+    "answer": "12",
+    "truncated": False,
+}
+CASES.append((NEW_EXPLOIT["text"], NEW_EXPLOIT["answer"], NEW_EXPLOIT["truncated"]))
+
+
+def test_canonical_answer_still_passes():
+    assert verify_final_line("Đáp số: 12", "12") == 1.0
 
 
 def test_reward_regression_cases():
